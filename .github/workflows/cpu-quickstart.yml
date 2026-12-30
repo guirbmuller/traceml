@@ -1,0 +1,50 @@
+name: Compare CPU quickstart summaries
+on:
+  push:
+    branches: [checks/cpu-quickstart]
+permissions:
+  contents: read
+jobs:
+  quickstart:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      CUDA_VISIBLE_DEVICES: ''
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch>=2.5'
+          python -m pip install -e . pytest
+      - name: Compare old and new commands
+        run: |
+          git show 75a7881:examples/quickstart.py > /tmp/quickstart-original.py
+          check_run() {
+            local label="$1"
+            shift
+            traceml run --logs-dir /tmp/traceml-789 --run-name "$label" "$@" > "/tmp/$label.txt" 2>&1 || { tail -50 "/tmp/$label.txt"; return 1; }
+            python - "$label" <<'PY'
+          import json, sys
+          from pathlib import Path
+          label = sys.argv[1]
+          num = Path('/tmp', label + '.txt').read_text().count('TraceML Run Summary')
+          report = json.loads(Path('/tmp/traceml-789', label, 'final_summary.json').read_text())
+          samples = [report[k]['metadata']['samples'] for k in ('system', 'process')]
+          print(label, 'summaries', num, 'system/process samples', samples)
+          if label == 'after':
+              assert num == 1 and min(samples) > 0
+          PY
+          }
+          check_run before20 /tmp/quickstart-original.py --args --steps 20
+          check_run before-default /tmp/quickstart-original.py
+          check_run after examples/quickstart.py
+      - name: Run regression tests
+        if: always()
+        run: python -m pytest -q tests/integrations/test_quickstart.py
